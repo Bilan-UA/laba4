@@ -1,6 +1,8 @@
 import hashlib
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 
 from des_core import bits_to_bytes, bytes_to_bits, decrypt_block, encrypt_block
@@ -55,7 +57,17 @@ def run_mandatory_cli_tests():
     print("file tests:")
     k = "133457799BBCDFF1"
     bad_k = "153457799BBCDFF1"
-    sh = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.sh")
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    sh = os.path.join(base_dir, "run.sh")
+    cli = os.path.join(base_dir, "cli.py")
+    sh_exe = shutil.which("sh")
+
+    def run_cmd(*args):
+        if sh_exe:
+            cmd = [sh_exe, sh, *args]
+        else:
+            cmd = [sys.executable, cli, *args]
+        return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
     with tempfile.TemporaryDirectory() as d:
         fake_bmp = b"BM" + os.urandom(100)
@@ -75,8 +87,10 @@ def run_mandatory_cli_tests():
             with open(p_in, "wb") as f:
                 f.write(raw)
 
-            subprocess.run(["sh", sh, "enc", k, p_in, p_enc], check=True)
-            subprocess.run(["sh", sh, "dec", k, p_enc, p_dec], check=True)
+            r_enc = run_cmd("enc", k, p_in, p_enc)
+            assert r_enc.returncode == 0, r_enc.stderr
+            r_dec = run_cmd("dec", k, p_enc, p_dec)
+            assert r_dec.returncode == 0, r_dec.stderr
 
             with open(p_dec, "rb") as f:
                 out = f.read()
@@ -88,18 +102,12 @@ def run_mandatory_cli_tests():
 
         # mac і verify
         sample = os.path.join(d, "ukr.txt")
-        r_mac = subprocess.run(
-            ["sh", sh, "mac", k, sample], capture_output=True, text=True, check=True
-        )
+        r_mac = run_cmd("mac", k, sample)
+        assert r_mac.returncode == 0, r_mac.stderr
         tag = r_mac.stdout.strip()
         print("mac tag:", tag)
 
-        r_ok = subprocess.run(
-            ["sh", sh, "verify", k, sample, tag],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        r_ok = run_cmd("verify", k, sample, tag)
         print("verify ok:", r_ok.returncode, r_ok.stdout.strip())
         assert r_ok.returncode == 0 and r_ok.stdout.strip() == "OK"
 
@@ -111,22 +119,12 @@ def run_mandatory_cli_tests():
         with open(bad_file, "wb") as f:
             f.write(buf)
 
-        r_f1 = subprocess.run(
-            ["sh", sh, "verify", k, bad_file, tag],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        r_f1 = run_cmd("verify", k, bad_file, tag)
         print("verify changed byte:", r_f1.returncode, r_f1.stdout.strip())
         assert r_f1.returncode == 1 and r_f1.stdout.strip() == "FAIL"
 
         # інший ключ
-        r_f2 = subprocess.run(
-            ["sh", sh, "verify", bad_k, sample, tag],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        r_f2 = run_cmd("verify", bad_k, sample, tag)
         print("verify wrong key:", r_f2.returncode, r_f2.stdout.strip())
         assert r_f2.returncode == 1 and r_f2.stdout.strip() == "FAIL"
     print("file tests done\n")
@@ -146,7 +144,7 @@ def run_analytics():
     t2 = cbc_mac(msg2, key)
 
     bridge = xor_bytes(a, t1)
-    msg3 = pad_pkcs7(msg1, 8) + bridge + b
+    msg3 = pad_pkcs7(msg1) + bridge + b
     t3 = cbc_mac(msg3, key)
     print("forge check -> t2:", t2.hex().upper(), "t3:", t3.hex().upper())
     assert t2 == t3
@@ -172,7 +170,7 @@ def run_analytics():
         got_blocks.append(xor_bytes(decrypt_block(cb, key), prev))
         prev = cb
 
-    orig_blocks = [pad_pkcs7(pt, 8)[i : i + 8] for i in range(0, 32, 8)]
+    orig_blocks = [pad_pkcs7(pt)[i : i + 8] for i in range(0, 32, 8)]
     for i, (ob, gb) in enumerate(zip(orig_blocks, got_blocks)):
         diffs = sum((x ^ y).bit_count() for x, y in zip(ob, gb))
         print(f"cbc blk {i+1}: diff bits={diffs} | {ob.hex().upper()} -> {gb.hex().upper()}")
