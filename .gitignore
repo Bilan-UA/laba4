@@ -2,3 +2,8 @@
 *.py[cod]
 *.enc
 *.dec
+
+test.txt
+test.out
+message.txt
+message.out
